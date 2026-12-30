@@ -24,9 +24,12 @@ namespace InterfaceRecordImporter
         private static FileSystemWatcher WorldspanFileWatcher { get; set; }
 
         public bool Status { get; set; } = false;
-        private ImageSource ImageSourceRed = new BitmapImage(new Uri("pack://application:,,,/Icon_Red.ico", UriKind.RelativeOrAbsolute)) as ImageSource;
-        private ImageSource ImageSourceBlue = new BitmapImage(new Uri("pack://application:,,,/Icon_Blue.ico", UriKind.RelativeOrAbsolute)) as ImageSource;
-        private ImageSource ImageSourceGreen = new BitmapImage(new Uri("pack://application:,,,/Icon_Green.ico", UriKind.RelativeOrAbsolute)) as ImageSource;
+        // The icon next to the clock: Windows' own tray icon (2026-12-30). It was the
+        // Hardcodet.NotifyIcon.Wpf package, which stopped showing after its update to 2.0.1.
+        private System.Windows.Forms.NotifyIcon TasbarIcon;
+        private System.Drawing.Icon IconRed;
+        private System.Drawing.Icon IconBlue;
+        private System.Drawing.Icon IconGreen;
 
         private static string VersionNumber { get; set; } = "";
         private static string LastModified { get; set; } = "";
@@ -72,8 +75,7 @@ namespace InterfaceRecordImporter
                 //this.OnClosed
                 this.Closed += new EventHandler(MainWindow_Closed);
                 this.ContentRendered += new EventHandler(Window_Activated);
-                //TasbarIcon.LeftClickCommandTarget=
-                TasbarIcon.TrayLeftMouseDown += new RoutedEventHandler(MouseDownHandler);
+                SetupTrayIcon();
                 this.MouseDown += new MouseButtonEventHandler(Window_MouseDown);
                 VersionNumber = AppUpdate.GetProductVersion();
                 LastModified = AppUpdate.GetLastModifiedDate();
@@ -406,7 +408,7 @@ namespace InterfaceRecordImporter
         {
             this.Dispatcher.Invoke(() =>
             {
-                TasbarIcon.ToolTipText = Text;
+                SetTrayText(Text);
             });
         }
 
@@ -489,16 +491,55 @@ namespace InterfaceRecordImporter
             });
         }
 
+        // The three icons are in the program itself (Icon_Red.ico, Icon_Blue.ico, Icon_Green.ico,
+        // "Resource" in the project); Windows picks the size it needs for the tray.
+        private System.Drawing.Icon LoadTrayIcon(string Name)
+        {
+            System.Windows.Resources.StreamResourceInfo info = Application.GetResourceStream(new Uri(Name, UriKind.Relative));
+            using (Stream stream = info.Stream)
+            {
+                return new System.Drawing.Icon(stream, System.Windows.Forms.SystemInformation.SmallIconSize);
+            }
+        }
+
+        // Shows the tray icon (red until the program has started) and brings the window back on a click.
+        private void SetupTrayIcon()
+        {
+            IconRed = LoadTrayIcon("Icon_Red.ico");
+            IconBlue = LoadTrayIcon("Icon_Blue.ico");
+            IconGreen = LoadTrayIcon("Icon_Green.ico");
+
+            TasbarIcon = new System.Windows.Forms.NotifyIcon();
+            TasbarIcon.Icon = IconRed;
+            TasbarIcon.Text = "SmartAgent AIR Process";
+            TasbarIcon.MouseClick += (sender, e) =>
+            {
+                if (e.Button == System.Windows.Forms.MouseButtons.Left)
+                { MouseDownHandler(this, null); }
+            };
+            TasbarIcon.Visible = true;
+        }
+
+        // Windows refuses a tray text longer than 63 characters
+        private void SetTrayText(string Text)
+        {
+            if (TasbarIcon == null)
+            { return; }
+            TasbarIcon.Text = Text.Length > 63 ? Text.Substring(0, 63) : Text;
+        }
+
         void ChangeTaskBarIcon(string Color)
         {
             this.Dispatcher.Invoke(() =>
             {
+                if (TasbarIcon == null)
+                { return; }
                 if (Color == "B")
-                { TasbarIcon.IconSource = ImageSourceBlue; }
+                { TasbarIcon.Icon = IconBlue; }
                 else if (Color == "R")
-                { TasbarIcon.IconSource = ImageSourceRed; }
+                { TasbarIcon.Icon = IconRed; }
                 else if (Color == "G")
-                { TasbarIcon.IconSource = ImageSourceGreen; }
+                { TasbarIcon.Icon = IconGreen; }
             });
         }
 
@@ -525,7 +566,13 @@ namespace InterfaceRecordImporter
             //Your code to handle the event
             this.Dispatcher.Invoke(() =>
             {
-                TasbarIcon.Dispose();
+                // hidden first, or Windows leaves a dead icon in the tray until the mouse passes over it
+                if (TasbarIcon != null)
+                {
+                    TasbarIcon.Visible = false;
+                    TasbarIcon.Dispose();
+                    TasbarIcon = null;
+                }
             });
         }
 
@@ -546,7 +593,7 @@ namespace InterfaceRecordImporter
                     Border_Start.BorderBrush = Brushes.Red;
                     Button_Start.Content = "Start";
                     ChangeTaskBarIcon("R");
-                    TasbarIcon.ToolTipText = "SmartAgent AIR Process: Stopped";
+                    SetTrayText("SmartAgent AIR Process: Stopped");
                     UpdateStatus("Not Checking New Records.");
 
                     Status = false;
@@ -568,7 +615,7 @@ namespace InterfaceRecordImporter
                     { WorldspanFileWatcher.EnableRaisingEvents = true; }
                     Border_Start.BorderBrush = Brushes.Green;
                     Button_Start.Content = "Stop";
-                    TasbarIcon.ToolTipText = "SmartAgent AIR Process: Started";
+                    SetTrayText("SmartAgent AIR Process: Started");
                     ChangeTaskBarIcon("G");
                     Status = true;
                     UpdateStatus("Started...");

@@ -4,7 +4,6 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:InterfaceRecordImporter"
-        xmlns:tb="http://www.hardcodet.net/taskbar"
         mc:Ignorable="d"
         Title="SmartAgent GDS Record Importer" Height="700" Width="600" 
         ResizeMode="CanMinimize" WindowStartupLocation="CenterScreen" SizeToContent="Width" 
@@ -82,7 +81,6 @@
                 <Border Name="Border_Start" Grid.Column="1" Grid.Row="4" Background="White" CornerRadius="5"  BorderThickness="4,4,4,4" BorderBrush="Red"  Padding="5" Width="165"  Margin="5" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Button Name="Button_Start"  Content="Start" HorizontalAlignment="Center" Margin="0,0,0,0" VerticalAlignment="Center" Width="150" FontSize="14" Height="25"  FontWeight="Bold" Click="Button_Start_Click"/>
                 </Border>
-                <tb:TaskbarIcon IconSource="Icon_Red.ico" ToolTipText="SmartAgent AIR Process" Name="TasbarIcon"  NoLeftClickDelay="True" />
                 <Image HorizontalAlignment="Left" Height="46" Margin="85,0,0,0" VerticalAlignment="Top" Width="214" Source="/Resources/UCDLogo.png"/>
             </Grid>
         </Border>
