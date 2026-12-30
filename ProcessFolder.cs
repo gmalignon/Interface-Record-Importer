@@ -16,54 +16,190 @@ namespace InterfaceRecordImporter
             _ProcessFolder(FileList, GDS, FolderPath);
         }
 
-        public void _ProcessFolder(string[] FileList, string GDS, string FolderPath)
+        /* ---------------------------------------------------------------------------------
+           Records that could not be sent (2026-12-30). Kept in memory between two passes.
+           - The server did not answer, or does not accept this program (wrong key, wrong
+             address): nothing is wrong with the record. The pass stops there and the next
+             pass tries again; the files stay in \SmartAgent.
+           - The server answered and refused the record (it could not read or store it):
+             the same record is tried again later and later (30 seconds, 1 minute, 2... up
+             to 15 minutes), not at every pass. Once it has been refused ErrorAfterRefusals
+             times AND is older than ErrorAfterDays days, it goes to \SmartAgent\Error.
+           --------------------------------------------------------------------------------- */
+        public const int ErrorAfterRefusals = 5;
+        public const int ErrorAfterDays = 3;
+
+        private class Refusal
         {
-           // int FileSuccessFullySent = 0;
+            public int Count;
+            public DateTime NextTry;
+        }
+
+        private static readonly Dictionary<string, Refusal> Refusals = new Dictionary<string, Refusal>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object Gate = new object();
+
+        /// <summary>What one pass over a folder did.</summary>
+        public class Result
+        {
+            public int Sent;
+            /// <summary>records still in \SmartAgent after the pass</summary>
+            public int Waiting;
+            public int MovedToError;
+            /// <summary>why the last record that failed was not sent; "" when none failed</summary>
+            public string Error = "";
+        }
+
+        /// <summary>False while a refused record is waiting for its next try.</summary>
+        public static bool IsDue(string FileName)
+        {
+            lock (Gate)
+            {
+                Refusal refusal;
+                return !Refusals.TryGetValue(FileName, out refusal) || refusal.NextTry <= DateTime.Now;
+            }
+        }
+
+        private static int Refused(string FileName)
+        {
+            lock (Gate)
+            {
+                Refusal refusal;
+                if (!Refusals.TryGetValue(FileName, out refusal))
+                {
+                    refusal = new Refusal();
+                    Refusals[FileName] = refusal;
+                }
+                refusal.Count++;
+                double Seconds = Math.Min(15 * 60, 30 * Math.Pow(2, Math.Min(refusal.Count - 1, 10)));
+                refusal.NextTry = DateTime.Now.AddSeconds(Seconds);
+                return refusal.Count;
+            }
+        }
+
+        private static void Forget(string FileName)
+        {
+            lock (Gate)
+            {
+                Refusals.Remove(FileName);
+            }
+        }
+
+        public Result _ProcessFolder(string[] FileList, string GDS, string FolderPath)
+        {
+            Result result = new Result();
             SendDataToSmartAgent MyClass = null;
-            Task<String> task;
-            MyClass = new SendDataToSmartAgent();
-            string FileContent="";
-            string Response = "";
-            FileStream fs = null;
+            string FileContent = "";
             FileInfo fileinfo;
             string ProcessedFolderPath = FolderPath + "\\SmartAgent\\Processed\\";
+            string ErrorFolderPath = FolderPath + "\\SmartAgent\\Error\\";
 
-            foreach (string FileName in FileList)
+            try
             {
-                if (File.Exists(FileName))
+                MyClass = new SendDataToSmartAgent();
+
+                foreach (string FileName in FileList)
                 {
+                    if (!File.Exists(FileName))
+                    {
+                        Forget(FileName);
+                        continue;
+                    }
+                    if (!IsDue(FileName))
+                    { continue; }
+
+                    fileinfo = new FileInfo(FileName);
+
                     try
                     {
-
-                        fileinfo = new FileInfo(FileName);
-
-                        fs = new FileStream(FileName, FileMode.Open, FileAccess.Read, FileShare.None);
-
+                        using (FileStream fs = new FileStream(FileName, FileMode.Open, FileAccess.Read, FileShare.None))
                         using (StreamReader reader = new StreamReader(fs))
                         {
                             FileContent = reader.ReadToEnd();
                         }
-                        fs.Dispose();
-                        task = MyClass.SendFileToSmartAgent(FileContent, fileinfo.Name);
-                        task.Wait();
-                        Response = task.Result;
+                    }
+                    catch (IOException)
+                    {
+                        // still being written or held by another program: the next pass takes it
+                        continue;
+                    }
 
-                        if (Response == "OK")
+                    SendDataToSmartAgent.SendResult sent = MyClass.SendFile(FileContent, fileinfo.Name).Result;
+
+                    if (sent.Ok)
+                    {
+                        try
                         {
-                          
-                            if (File.Exists(ProcessedFolderPath  + fileinfo.Name))
+                            if (File.Exists(ProcessedFolderPath + fileinfo.Name))
                             { File.Delete(ProcessedFolderPath + fileinfo.Name); }
                             File.Move(FileName, ProcessedFolderPath + fileinfo.Name);
+                            Forget(FileName);
+                            result.Sent++;
                         }
-
-                        task.Dispose();
+                        catch (Exception ex)
+                        {
+                            // sent, but the file could not be moved: it is sent again at the next pass,
+                            // and the server skips a record it already has
+                            result.Error = "sent, but the file could not be moved to Processed: " + ex.Message;
+                            Log.WriteOnceEvery("move|" + FileName, 10, GDS + " " + fileinfo.Name + ": " + result.Error);
+                        }
+                        continue;
                     }
-                    catch( Exception ex)
-                    {
 
+                    result.Error = sent.Error;
+
+                    if (!sent.Refused)
+                    {
+                        // nothing wrong with the record: the other files would fail the same way
+                        Log.WriteOnceEvery("send|" + FolderPath, 10,
+                                           GDS + ": the records are not being sent to " + GlobalSettings.MyAppSettings.ServerIP + ": " + sent.Error);
+                        break;
+                    }
+
+                    int Count = Refused(FileName);
+                    if (Count >= ErrorAfterRefusals && fileinfo.CreationTime < DateTime.Now.AddDays(-ErrorAfterDays))
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(ErrorFolderPath);
+                            if (File.Exists(ErrorFolderPath + fileinfo.Name))
+                            { File.Delete(ErrorFolderPath + fileinfo.Name); }
+                            File.Move(FileName, ErrorFolderPath + fileinfo.Name);
+                            Forget(FileName);
+                            result.MovedToError++;
+                            Log.Write(GDS + " " + fileinfo.Name + ": refused " + Count + " times (" + sent.Error + "), moved to " + ErrorFolderPath);
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.WriteOnceEvery("error|" + FileName, 60, GDS + " " + fileinfo.Name + ": could not be moved to the Error folder: " + ex.Message);
+                        }
+                    }
+                    else
+                    {
+                        Log.Write(GDS + " " + fileinfo.Name + ": refused by the server, try " + Count + " (" + sent.Error + ")");
                     }
                 }
             }
+            catch (Exception ex)
+            {
+                Exception inner = ex;
+                while (inner.InnerException != null)
+                { inner = inner.InnerException; }
+                result.Error = inner.Message;
+                Log.WriteOnceEvery("pass|" + FolderPath, 10, GDS + ": sending the records failed: " + inner.Message);
+            }
+            finally
+            {
+                if (MyClass != null)
+                { MyClass.Dispose(); }
+            }
+
+            foreach (string FileName in FileList)
+            {
+                if (File.Exists(FileName))
+                { result.Waiting++; }
+            }
+
+            return result;
 
         }
             /*

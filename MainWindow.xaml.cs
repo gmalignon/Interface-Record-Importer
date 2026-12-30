@@ -203,228 +203,211 @@ namespace InterfaceRecordImporter
             ProcessFiles(false);
         }
 
+        // A file smaller than this is not a record (a Sabre void record is about 60 bytes).
+        // One rule for counting, copying and moving (2026-12-30: counting used 250, so a void
+        // record alone in the folder waited for a bigger file).
+        public const int MinimumRecordSize = 60;
+
+        // 1 while a pass is running
+        private int ProcessingFlag = 0;
+
+        // what is wrong now, per GDS; empty = all is well. Only touched inside a pass.
+        private readonly System.Collections.Generic.Dictionary<string, string> Problems = new System.Collections.Generic.Dictionary<string, string>();
+        private bool HadProblems = false;
+
         private void ProcessFiles(bool Bypass)
         {
-            if (Processing == false)
+            // One pass at a time. The flag is always given back (finally): before 2026-12-30 one
+            // error in a pass (a folder that could not be reached) left it set and no record was
+            // sent any more until the program was restarted.
+            if (System.Threading.Interlocked.CompareExchange(ref ProcessingFlag, 1, 0) != 0)
+            { return; }
+
+            Processing = true;
+            try
             {
-                string[] FileList;
-                string[] UnprocessedFileList;
-
-                Processing = true;
-                Task task = null;
-                string CurrentGDSFolder = "";
-                string DuplicateFolder = GlobalSettings.MyAppSettings.DuplicateFilesFolderLocation ;
-                // First Amadeus
-                if ((AmadeusFolderChanged && AmadeusFolderCompleted) || (Bypass && GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation != ""))
+                // Every pass looks at every folder that is set, whether or not Windows reported a
+                // change: a folder watcher misses changes and stops without a word on a network share.
+                if (Status || Bypass)
                 {
-                    CurrentGDSFolder = GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation;
-                    FileList = Directory.GetFiles(CurrentGDSFolder);
-                    UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
+                    string DuplicateFolder = GlobalSettings.MyAppSettings.DuplicateFilesFolderLocation;
 
-                    if (FileCount(FileList) == 0 && FileCount(UnprocessedFileList) == 0)
-                    {
-                        AmadeusFolderChanged = false;
-                        AmadeusFolderCompleted = true;
-                    }
-                    else
-                    {
-                        AmadeusFolderCompleted = false;
+                    // Sabre files are not renamed
+                    ProcessGDS("Amadeus", "A", GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation, true, DuplicateFolder);
+                    ProcessGDS("Sabre", "S", GlobalSettings.MyAppSettings.SabreFilesFolderLocation, false, DuplicateFolder);
+                    ProcessGDS("Apollo", "P", GlobalSettings.MyAppSettings.ApolloFilesFolderLocation, true, DuplicateFolder);
+                    ProcessGDS("Worldspan", "W", GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation, true, DuplicateFolder);
 
-                        ChangeTaskBarIcon("B");
-                        UpdateStatus("Processing Amadeus Records...");
-
-                        // First we rename the files to avoid conflicts
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new RenameFiles().StartRenamingFiles(FileList);
-                        });
-                        task.Wait();
-                        // gets new list of files
-                        FileList = Directory.GetFiles(CurrentGDSFolder);
-                        // if a folder to copy to is set, then copy all files
-                        if (DuplicateFolder != "")
-                        {
-                            task = Task.Factory.StartNew(() =>
-                            {
-                                new CopyFiles().StartCopyingFiles(DuplicateFolder + "\\Amadeus", FileList);
-                            });
-                            task.Wait();
-                        }
-                        // we then move the files to the SmartAgent sub folder 
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new MoveAllFiles().StartMovingFiles(CurrentGDSFolder, FileList);
-                        });
-                        task.Wait();
-                        UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new ProcessFolder()._ProcessFolder(UnprocessedFileList, "A", CurrentGDSFolder);
-                        });
-                        task.Wait();
-                        AmadeusFolderCompleted = true;
-                        UpdateStatus("Finished Processing Amadeus Records.");
-                    }
+                    ShowProblems();
                 }
-
-                // Then Sabre
-                if ((SabreFolderChanged && SabreFolderCompleted) || (Bypass && GlobalSettings.MyAppSettings.SabreFilesFolderLocation != ""))
-                {
-                    CurrentGDSFolder = GlobalSettings.MyAppSettings.SabreFilesFolderLocation;
-                    FileList = Directory.GetFiles(CurrentGDSFolder);
-                    UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-
-                    if (FileCount(FileList) == 0 && FileCount(UnprocessedFileList) == 0)
-                    {
-                        SabreFolderChanged = false;
-                        SabreFolderCompleted = true;
-                    }
-                    else
-                    {
-                        SabreFolderCompleted = false;
-
-                        ChangeTaskBarIcon("B");
-                        UpdateStatus("Processing Sabre Records...");
-
-                        // We don't need to rename files for Sabre
-                        // First we rename the files to avoid conflicts
-                        //task = Task.Factory.StartNew(() => {
-                        //    new RenameFiles().StartRenamingFiles(FileList);
-                        //});
-                        // task.Wait();
-
-                        // if a folder to copy to is set, then copy all files
-                        if (DuplicateFolder != "")
-                        {
-                            task = Task.Factory.StartNew(() =>
-                            {
-                                new CopyFiles().StartCopyingFiles(DuplicateFolder + "\\Sabre", FileList);
-                            });
-                            task.Wait();
-                        }
-                        // we then move the files to the SmartAgent sub folder 
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new MoveAllFiles().StartMovingFiles(CurrentGDSFolder, FileList);
-                        });
-                        task.Wait();
-                        UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new ProcessFolder()._ProcessFolder(UnprocessedFileList, "S", CurrentGDSFolder);
-                        });
-                        task.Wait();
-                        SabreFolderCompleted = true;
-                        UpdateStatus("Finished Processing Sabre Records.");
-                    }
-                }
-
-                // Apollo
-                if ((ApolloFolderChanged && ApolloFolderCompleted) || (Bypass && GlobalSettings.MyAppSettings.ApolloFilesFolderLocation != ""))
-                {
-                    CurrentGDSFolder = GlobalSettings.MyAppSettings.ApolloFilesFolderLocation;
-                    FileList = Directory.GetFiles(CurrentGDSFolder);
-                    UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                    if (FileCount(FileList) == 0 && FileCount(UnprocessedFileList)==0)
-                    {
-                        ApolloFolderChanged = false;
-                        ApolloFolderCompleted = true;
-                    }
-                    else
-                    {
-                        ApolloFolderCompleted = false;
-
-                        ChangeTaskBarIcon("B");
-                        UpdateStatus("Processing Apollo Records...");
-
-                        // First we rename the files to avoid conflicts
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new RenameFiles().StartRenamingFiles(FileList);
-                        });
-                        task.Wait();
-                        // gets new list of files
-                        FileList = Directory.GetFiles(CurrentGDSFolder);
-                        // if a folder to copy to is set, then copy all files
-                        if (DuplicateFolder != "")
-                        {
-                            task = Task.Factory.StartNew(() =>
-                            {
-                                new CopyFiles().StartCopyingFiles(DuplicateFolder + "\\Apollo", FileList);
-                            });
-                            task.Wait();
-                        }
-                        // we then move the files to the SmartAgent sub folder 
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new MoveAllFiles().StartMovingFiles(CurrentGDSFolder, FileList);
-                        });
-                        task.Wait();
-                        UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new ProcessFolder()._ProcessFolder(UnprocessedFileList, "P", CurrentGDSFolder);
-                        });
-                        task.Wait();
-                        ApolloFolderCompleted = true;
-                        UpdateStatus("Finished Processing Apollo Records.");
-                    }
-                }
-
-                // Worldspan
-                if ((WorldspanFolderChanged && WorldspanFolderCompleted) || (Bypass && GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation != ""))
-                {
-                    CurrentGDSFolder = GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation;
-                    FileList = Directory.GetFiles(CurrentGDSFolder);
-                    UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                    if (FileCount(FileList) == 0 && FileCount(UnprocessedFileList) == 0)
-                    {
-                        WorldspanFolderChanged = false;
-                        WorldspanFolderCompleted = true;
-                    }
-                    else
-                    {
-                        WorldspanFolderCompleted = false;
-                        ChangeTaskBarIcon("B");
-                        UpdateStatus("Processing Worldspan Records...");
-                        // First we rename the files to avoid conflicts
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new RenameFiles().StartRenamingFiles(FileList);
-                        });
-                        task.Wait();
-                        // gets new list of files
-                        FileList = Directory.GetFiles(CurrentGDSFolder);
-                        // if a folder to copy to is set, then copy all files
-                        if (DuplicateFolder != "")
-                        {
-                            task = Task.Factory.StartNew(() =>
-                            {
-                                new CopyFiles().StartCopyingFiles(DuplicateFolder + "\\Worldspan", FileList);
-                            });
-                            task.Wait();
-                        }
-                        // we then move the files to the SmartAgent sub folder 
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new MoveAllFiles().StartMovingFiles(CurrentGDSFolder, FileList);
-                        });
-                        task.Wait();
-                        UnprocessedFileList = Directory.GetFiles(CurrentGDSFolder + "\\SmartAgent");
-                        task = Task.Factory.StartNew(() =>
-                        {
-                            new ProcessFolder()._ProcessFolder(UnprocessedFileList, "W", CurrentGDSFolder);
-                        });
-                        task.Wait();
-
-                        WorldspanFolderCompleted = true;
-                        UpdateStatus("Finished Processing Worldspan Records.");
-                    }
-                }
-                Processing = false;
-                ChangeTaskBarIcon("G");
-                
             }
+            catch (Exception ex)
+            {
+                Log.WriteOnceEvery("pass", 10, "Checking the folders failed: " + ex.Message);
+                try
+                {
+                    ChangeTaskBarIcon("R");
+                    UpdateStatus("Error: " + ex.Message);
+                }
+                catch (Exception)
+                { }
+            }
+            finally
+            {
+                Processing = false;
+                System.Threading.Interlocked.Exchange(ref ProcessingFlag, 0);
+            }
+        }
+
+        // One GDS folder: rename (not Sabre), copy to the duplicate folder, move to \SmartAgent,
+        // send, move what was sent to \SmartAgent\Processed. An error here is kept for this GDS
+        // and shown; the other folders are still done.
+        private void ProcessGDS(string Name, string Code, string Folder, bool Rename, string DuplicateFolder)
+        {
+            if (string.IsNullOrEmpty(Folder))
+            {
+                Problems.Remove(Name);
+                return;
+            }
+
+            try
+            {
+                if (!Directory.Exists(Folder))
+                {
+                    Problems[Name] = Name + ": the folder cannot be reached: " + Folder;
+                    Log.WriteOnceEvery("folder|" + Name, 10, Problems[Name]);
+                    return;
+                }
+
+                // missing when the folder could not be reached when the program started
+                Directory.CreateDirectory(Folder + "\\SmartAgent\\Processed");
+                Directory.CreateDirectory(Folder + "\\SmartAgent\\Error");
+
+                string[] FileList = Directory.GetFiles(Folder);
+                string[] UnprocessedFileList = Directory.GetFiles(Folder + "\\SmartAgent");
+                bool NewFiles = FileCount(FileList) > 0;
+                bool Due = false;
+                foreach (string FileName in UnprocessedFileList)
+                {
+                    if (ProcessFolder.IsDue(FileName))
+                    {
+                        Due = true;
+                        break;
+                    }
+                }
+
+                string Problem = "";
+
+                if (NewFiles || Due)
+                {
+                    Task task = null;
+                    ProcessFolder.Result result = null;
+
+                    ChangeTaskBarIcon("B");
+                    UpdateStatus("Processing " + Name + " Records...");
+
+                    if (NewFiles)
+                    {
+                        if (Rename)
+                        {
+                            // First we rename the files to avoid conflicts
+                            task = Task.Factory.StartNew(() =>
+                            {
+                                new RenameFiles().StartRenamingFiles(FileList);
+                            });
+                            task.Wait();
+                            // gets new list of files
+                            FileList = Directory.GetFiles(Folder);
+                        }
+                        // if a folder to copy to is set, then copy all files
+                        if (DuplicateFolder != "")
+                        {
+                            task = Task.Factory.StartNew(() =>
+                            {
+                                new CopyFiles().StartCopyingFiles(DuplicateFolder + "\\" + Name, FileList);
+                            });
+                            task.Wait();
+                        }
+                        // we then move the files to the SmartAgent sub folder
+                        task = Task.Factory.StartNew(() =>
+                        {
+                            new MoveAllFiles().StartMovingFiles(Folder, FileList);
+                        });
+                        task.Wait();
+                        UnprocessedFileList = Directory.GetFiles(Folder + "\\SmartAgent");
+                    }
+
+                    task = Task.Factory.StartNew(() =>
+                    {
+                        result = new ProcessFolder()._ProcessFolder(UnprocessedFileList, Code, Folder);
+                    });
+                    task.Wait();
+
+                    if (result.Waiting > 0 && result.Error != "")
+                    { Problem = Name + ": " + result.Waiting + " record(s) not sent: " + result.Error; }
+                    else
+                    { UpdateStatus("Finished Processing " + Name + " Records."); }
+                }
+                else if (UnprocessedFileList.Length > 0 && Problems.ContainsKey(Name))
+                {
+                    // refused records waiting for their next try: the problem stands
+                    Problem = Problems[Name];
+                }
+
+                // records the server refused for days: someone has to look at them
+                int InError = Directory.GetFiles(Folder + "\\SmartAgent\\Error").Length;
+                if (Problem == "" && InError > 0)
+                { Problem = Name + ": " + InError + " record(s) refused by the server, see " + Folder + "\\SmartAgent\\Error"; }
+
+                if (Problem == "")
+                { Problems.Remove(Name); }
+                else
+                { Problems[Name] = Problem; }
+            }
+            catch (Exception ex)
+            {
+                Exception inner = ex;
+                while (inner.InnerException != null)
+                { inner = inner.InnerException; }
+                Problems[Name] = Name + ": " + inner.Message;
+                Log.WriteOnceEvery("gds|" + Name, 10, Problems[Name]);
+            }
+        }
+
+        // Red icon and the reason in the status line while something is wrong; green again when
+        // it is not. Before 2026-12-30 the icon went green at the end of every pass.
+        private void ShowProblems()
+        {
+            if (Problems.Count > 0)
+            {
+                string Text = string.Join("   |   ", Problems.Values);
+                ChangeTaskBarIcon("R");
+                UpdateStatus(Text);
+                SetToolTip("SmartAgent AIR Process: records NOT sent, open the window");
+                HadProblems = true;
+            }
+            else
+            {
+                if (HadProblems)
+                {
+                    HadProblems = false;
+                    UpdateStatus("Records are being sent again.");
+                    Log.Write("Records are being sent again.");
+                }
+                if (Status)
+                {
+                    ChangeTaskBarIcon("G");
+                    SetToolTip("SmartAgent AIR Process: Started");
+                }
+            }
+        }
+
+        void SetToolTip(string Text)
+        {
+            this.Dispatcher.Invoke(() =>
+            {
+                TasbarIcon.ToolTipText = Text;
+            });
         }
 
         private int FileCount(string [] FileList)
@@ -435,7 +418,7 @@ namespace InterfaceRecordImporter
             {
                 try
                 {
-                    if (new FileInfo(FileName).Length > 250)
+                    if (new FileInfo(FileName).Length >= MinimumRecordSize)
                     {
                         Count++;
                     }
@@ -454,22 +437,23 @@ namespace InterfaceRecordImporter
 
                 CleanupFolders MyCleanupFolders = new CleanupFolders();
                 UpdateStatus("Cleaning Up Folders...");
-                Task[] TaskList = new Task[4];
+                // a list, not an array of 4: a GDS folder that is not set left an empty slot and WaitAll threw
+                System.Collections.Generic.List<Task> TaskList = new System.Collections.Generic.List<Task>();
                 if (GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation != "")
                 {
-                    TaskList[0] = Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation, 7,false));
+                    TaskList.Add(Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.AmadeusFilesFolderLocation, 7,false)));
                 }
                 if (GlobalSettings.MyAppSettings.SabreFilesFolderLocation != "")
                 {
-                    TaskList[1] = Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.SabreFilesFolderLocation, 7,false));
+                    TaskList.Add(Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.SabreFilesFolderLocation, 7,false)));
                 }
                 if (GlobalSettings.MyAppSettings.ApolloFilesFolderLocation != "")
                 {
-                    TaskList[2] = Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.ApolloFilesFolderLocation, 7,false));
+                    TaskList.Add(Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.ApolloFilesFolderLocation, 7,false)));
                 }
                 if (GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation != "")
                 {
-                    TaskList[3] = Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation, 7,false));
+                    TaskList.Add(Task.Factory.StartNew(() => MyCleanupFolders.StartCleanup(GlobalSettings.MyAppSettings.WorldspanFilesFolderLocation, 7,false)));
                 }
                 Task.WaitAll(TaskList.ToArray());
                 return true;
@@ -496,6 +480,12 @@ namespace InterfaceRecordImporter
             this.Dispatcher.Invoke(() =>
             {
                 ProcessFiles(true);
+            });
+            // First clean-up, once the first pass has moved the new files (2026-12-30). Until now it
+            // only ran after 24 hours of running: never on a PC that is switched off every night.
+            Task.Factory.StartNew(() =>
+            {
+                Cleanup(NumberOfDays);
             });
         }
 

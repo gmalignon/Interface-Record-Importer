@@ -26,6 +26,10 @@ namespace InterfaceRecordImporter
 
         private void Cleanup(string FolderPath, int NumberOfDays, bool OnlyMainFolder)
         {
+            // not reachable now (network share): the next clean-up does it
+            if (!System.IO.Directory.Exists(FolderPath))
+            { return; }
+
             string[] FileList = Directory.GetFiles(FolderPath);
             int Year = 0;
             int Month = 0;

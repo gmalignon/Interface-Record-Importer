@@ -21,7 +21,7 @@ namespace InterfaceRecordImporter
             {
                 try
                 { fileinfo = new FileInfo(FileName);
-                    if (fileinfo.Length > 250)
+                    if (fileinfo.Length >= MainWindow.MinimumRecordSize)
                     {
                         if (!File.Exists(CopyFolderPath + "\\" + fileinfo.Name))
                         { File.Copy(FileName, CopyFolderPath + "\\" + fileinfo.Name); }
